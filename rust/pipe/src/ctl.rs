@@ -758,7 +758,7 @@ mod tests {
 
     #[test]
     fn observed_golden() {
-        let tcp = hikkari_sys::TcpInfo { rtt_us: 10000, rttvar_us: 1000, total_retrans: 3, lost: 1, unacked: 2, cwnd: 64, segs_out: 200, segs_in: 201 };
+        let tcp = hikkari_sys::TcpInfo { state: hikkari_sys::TCP_ESTABLISHED, rtt_us: 10000, rttvar_us: 1000, total_retrans: 3, lost: 1, unacked: 2, cwnd: 64, segs_out: 200, segs_in: 201 };
         let r = crate::observe::Report {
             id: 0x1234567890abcdef,
             kind: 1,
