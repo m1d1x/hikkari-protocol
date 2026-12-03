@@ -369,7 +369,9 @@ impl Leg {
         let segs = i.segs_out.wrapping_sub(st.leg_seen.0);
         let retrans = i.total_retrans.wrapping_sub(st.leg_seen.1);
         st.leg_seen = (i.segs_out, i.total_retrans);
-        if segs == 0 {
+        // A socket past its own FIN only resends that FIN, to a client that
+        // may be gone (sys::TcpInfo::carries_data): not the leg's loss.
+        if segs == 0 || !i.carries_data() {
             return;
         }
         self.segs += segs as u64;

@@ -226,9 +226,11 @@ pub fn into_raw(fd: OwnedFd) -> i32 {
 /// linux/tcp.h; the Go entry reads the same through unix.GetsockoptTCPInfo,
 /// trunkentry tcpinfo_linux.go): its smoothed round trip and its variance,
 /// the segments it sent again since it opened, the ones it holds lost and
-/// unacknowledged now, its congestion window, the segments it sent and got.
+/// unacknowledged now, its congestion window, the segments it sent and got,
+/// and its state (tcpi_state: TCP_ESTABLISHED and the rest, linux/tcp.h).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct TcpInfo {
+    pub state: u8,
     pub rtt_us: u32,
     pub rttvar_us: u32,
     pub total_retrans: u32,
@@ -239,10 +241,31 @@ pub struct TcpInfo {
     pub segs_in: u32,
 }
 
+/// The socket's state is ESTABLISHED (1).
+pub const TCP_ESTABLISHED: u8 = 1;
+/// The socket's state is CLOSE_WAIT (8): the peer closed its side, this side
+/// still sends.
+pub const TCP_CLOSE_WAIT: u8 = 8;
+
+impl TcpInfo {
+    /// Whether the socket still carries data to a peer that acks it
+    /// (ESTABLISHED, CLOSE_WAIT). Past its own FIN (FIN_WAIT1, CLOSING,
+    /// LAST_ACK) what it sends again is that FIN to a peer that may be gone:
+    /// a client whose NAT forgot the connection answers nothing, and the
+    /// kernel resends the FIN for minutes. That is no loss of anyone's
+    /// traffic, and a leg that counted it read 92% on 3.12 with 16 live
+    /// sockets beside 355 such.
+    pub fn carries_data(&self) -> bool {
+        self.state == TCP_ESTABLISHED || self.state == TCP_CLOSE_WAIT
+    }
+}
+
 /// The kernel's tcp_info of fd; None when it is no TCP socket or the kernel
 /// is older than tcpi_segs_out (4.2).
 pub fn tcp_info(fd: i32) -> Option<TcpInfo> {
-    // The struct's layout is the kernel's ABI: u32 fields at these offsets.
+    // The struct's layout is the kernel's ABI: tcpi_state the first byte,
+    // u32 fields at these offsets.
+    const STATE: usize = 0;
     const UNACKED: usize = 24;
     const LOST: usize = 32;
     const RTT: usize = 68;
@@ -260,6 +283,7 @@ pub fn tcp_info(fd: i32) -> Option<TcpInfo> {
     }
     let u = |o: usize| u32::from_ne_bytes([b[o], b[o + 1], b[o + 2], b[o + 3]]);
     Some(TcpInfo {
+        state: b[STATE],
         rtt_us: u(RTT),
         rttvar_us: u(RTTVAR),
         total_retrans: u(TOTAL_RETRANS),
@@ -269,4 +293,20 @@ pub fn tcp_info(fd: i32) -> Option<TcpInfo> {
         segs_out: u(SEGS_OUT),
         segs_in: u(SEGS_IN),
     })
+}
+
+#[cfg(test)]
+mod tcp_info_tests {
+    use super::*;
+
+    #[test]
+    fn only_a_socket_before_its_own_fin_carries_data() {
+        let at = |state| TcpInfo { state, ..TcpInfo::default() };
+        assert!(at(TCP_ESTABLISHED).carries_data());
+        assert!(at(TCP_CLOSE_WAIT).carries_data());
+        // FIN_WAIT1, FIN_WAIT2, TIME_WAIT, CLOSE, LAST_ACK, CLOSING.
+        for state in [4, 5, 6, 7, 9, 11] {
+            assert!(!at(state).carries_data(), "state {state}");
+        }
+    }
 }
