@@ -2,7 +2,7 @@ package client
 
 // Which carriers a duplicated session holds on each entry, and bringing them
 // up and down (spec/v1.md "v1.02: duplicated UDP", "v1.03: lanes", "v1.07:
-// several entries").
+// several entries", "v1.09: entries apart").
 
 import (
 	"context"
@@ -35,8 +35,10 @@ type opening struct {
 // carrier for a call. During a call with a relay that keeps lanes, every
 // other entry holds a datagram carrier and a stream copy on the voice lane, so
 // the call has a copy beside the active entry's when it goes silent. A silent
-// entry gets no new carrier but keeps those it has.
+// entry gets no new carrier but keeps those it has. With entries apart (v1.09)
+// active is the session's own entry and no other holds anything.
 func (d *dupConn) steer(call, lanes bool, active int) {
+	beside := call && lanes && !d.c.opts.Apart
 	d.mu.Lock()
 	var drops []*dupLeg
 	var opens []opening
@@ -45,7 +47,7 @@ func (d *dupConn) steer(call, lanes bool, active int) {
 		whole := i == active
 		reachable := whole || !d.c.silent(i)
 		// The datagram carrier.
-		wantPrimary := whole || (call && lanes)
+		wantPrimary := whole || beside
 		lane := dup.LaneAll
 		if !whole {
 			lane = dup.LaneVoice
@@ -65,7 +67,7 @@ func (d *dupConn) steer(call, lanes bool, active int) {
 			opens = append(opens, opening{i, kindPrimary, lane})
 		}
 		// The stream copy.
-		wantMirror := (whole && (call || p.primary == nil)) || (!whole && call && lanes)
+		wantMirror := (whole && (call || p.primary == nil)) || (!whole && beside)
 		lane = dup.LaneAll
 		if lanes && (p.primary != nil || !whole) {
 			lane = dup.LaneVoice
@@ -111,10 +113,15 @@ func (d *dupConn) resteer() {
 	if d.ctx.Err() != nil {
 		return
 	}
+	active, ok := d.entry()
+	if !ok {
+		_ = d.Close()
+		return
+	}
 	d.mu.Lock()
 	call := d.det.on(time.Now())
 	d.mu.Unlock()
-	d.steer(call, d.lanes.Load(), d.c.Active())
+	d.steer(call, d.lanes.Load(), active)
 }
 
 // kick steers again after dupRedial, so a carrier that failed comes back even

@@ -298,6 +298,7 @@ func longStream(conn net.Conn, size int64, progress, stall *atomic.Int64) (got, 
 
 type entriesStand struct {
 	entries [2]*entryForward
+	hubs    [2]*server.DupHub // the relay behind each entry
 	client  *client.Client
 	book    *observe.Book
 	log     *diary
@@ -308,29 +309,47 @@ type entriesStand struct {
 // newEntriesStand is one relay (dup hub, datagram channel, a stand-in for the
 // Naive front) behind two entries, and a client that knows both.
 func newEntriesStand(t *testing.T, ctx context.Context, listens [2]string) *entriesStand {
+	return newEntriesStandOf(t, ctx, listens, false)
+}
+
+// newEntriesStandOf is newEntriesStand, or with apart (v1.09) a relay of its
+// own behind each entry, the key and the certificate the same.
+func newEntriesStandOf(t *testing.T, ctx context.Context, listens [2]string, apart bool) *entriesStand {
 	const key = "subscriber-key-0123456789abcdef"
 	cert, pool := testcert.New("hk.example")
 	keys := &roster{keys: map[string]bool{key: true}, slots: map[int]context.CancelFunc{}}
-	listen := freeUDP(t)
-	hub := server.NewDupHub(loopbackExit{}, 0)
-	d, err := server.ListenDatagram(ctx, server.DatagramOptions{
-		Listen:      listen,
-		Certificate: func(*tls.ClientHelloInfo) (*tls.Certificate, error) { return &cert, nil },
-		Admitter:    keys,
-		Exit:        loopbackExit{},
-		Dup:         hub,
-	})
-	if err != nil {
-		t.Fatal(err)
+	type relay struct {
+		hub            *server.DupHub
+		front, listens string
 	}
-	context.AfterFunc(ctx, func() { _ = d.Close() })
-	d.SetKeys([]string{key})
-	front := lineFront(t, ctx, hub, key)
+	newRelay := func() relay {
+		r := relay{hub: server.NewDupHub(loopbackExit{}, 0), listens: freeUDP(t)}
+		d, err := server.ListenDatagram(ctx, server.DatagramOptions{
+			Listen:      r.listens,
+			Certificate: func(*tls.ClientHelloInfo) (*tls.Certificate, error) { return &cert, nil },
+			Admitter:    keys,
+			Exit:        loopbackExit{},
+			Dup:         r.hub,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		context.AfterFunc(ctx, func() { _ = d.Close() })
+		d.SetKeys([]string{key})
+		r.front = lineFront(t, ctx, r.hub, key)
+		return r
+	}
+	first := newRelay()
+	relays := [2]relay{first, first}
+	if apart {
+		relays[1] = newRelay()
+	}
 	s := &entriesStand{book: observe.NewBook(), log: &diary{start: time.Now()}, tcpEcho: echoTCP(t, ctx), udpEcho: newSourceEcho(t)}
 	context.AfterFunc(ctx, func() { _ = s.udpEcho.Close() })
 	var paths [2]client.Path
 	for i := range s.entries {
-		s.entries[i] = newEntryForward(t, ctx, listens[i], front, listen)
+		s.hubs[i] = relays[i].hub
+		s.entries[i] = newEntryForward(t, ctx, listens[i], relays[i].front, relays[i].listens)
 		channel := func(name string) *client.Datagram {
 			dc, err := client.NewDatagram(client.DatagramOptions{
 				Context: ctx, Dialer: N.SystemDialer, Server: M.ParseSocksaddr(s.entries[i].udp), Password: key,
@@ -347,7 +366,7 @@ func newEntriesStand(t *testing.T, ctx context.Context, listens [2]string) *entr
 	}
 	s.client = client.New(client.Options{
 		Stream: paths[0].Stream, Datagram: paths[0].Datagram, VoiceDatagram: paths[0].VoiceDatagram,
-		Paths: paths[1:], Context: ctx, Dup: true, Logger: s.log, Book: s.book,
+		Paths: paths[1:], Context: ctx, Dup: true, Apart: apart, Logger: s.log, Book: s.book,
 	})
 	return s
 }
