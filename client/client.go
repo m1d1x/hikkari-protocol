@@ -13,7 +13,7 @@
 // A cascade's client may reach the relay through several entries (v1.07,
 // spec/v1.md): a path per entry, each with its own channels. New connections
 // go by the active path, the first one not silent (paths.go); a call goes by
-// every path at once (dup.go).
+// every path at once (dup.go), unless the entries are apart (v1.09).
 package client
 
 import (
@@ -42,7 +42,8 @@ type Channel interface {
 }
 
 // Path is one way to the relay: an entry of the cascade with its own channels
-// (v1.07). Every path leads to the same relay under the same key.
+// (v1.07). Every path leads to the same relay under the same key, or with
+// Options.Apart to relays that share the key and nothing else.
 type Path struct {
 	// Stream carries TCP, and UDP as UDP-over-TCP when the datagram channel
 	// is off or failed.
@@ -64,6 +65,10 @@ type Options struct {
 	// Paths are the further entries, in the link's order (v1.07). With any,
 	// the client pings every entry and Context must be set.
 	Paths []Path
+	// Apart says the entries may lead to different relays (v1.09): a
+	// duplicated session then lives on the entry it was opened on and ends
+	// when that entry goes silent, instead of riding every entry at once.
+	Apart bool
 	// Context owns the entries' probes; nil with one path.
 	Context context.Context
 	// ConnectTimeout bounds one attempt on the datagram channel.

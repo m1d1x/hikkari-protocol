@@ -4,7 +4,8 @@ package client
 // association of the application, carried by several carriers at once, each
 // end delivering the first copy of every packet. With several entries (v1.07)
 // a call goes by every entry: dupsteer.go decides which carriers each entry
-// holds.
+// holds. Entries apart (v1.09) lead to different relays, and a session keeps
+// to the one it was opened on.
 
 import (
 	"context"
@@ -57,6 +58,7 @@ type dupConn struct {
 	ctx    context.Context
 	cancel context.CancelFunc
 	id     dup.Session
+	at     int // the entry it was opened on
 	in     chan inbound
 	// lanes is set once the relay answers an attach (v1.03).
 	lanes atomic.Bool
@@ -92,7 +94,7 @@ type dupPath struct {
 
 func newDupConn(ctx context.Context, c *Client, at int, primary net.PacketConn) *dupConn {
 	ctx, cancel := context.WithCancel(context.WithoutCancel(ctx))
-	d := &dupConn{c: c, ctx: ctx, cancel: cancel, in: make(chan inbound, 256), deadlineWake: make(chan struct{}),
+	d := &dupConn{c: c, ctx: ctx, cancel: cancel, at: at, in: make(chan inbound, 256), deadlineWake: make(chan struct{}),
 		paths: make([]dupPath, len(c.paths))}
 	_, _ = rand.Read(d.id[:])
 	d.paths[at].primary = d.packetLeg(primary, dup.LaneAll)
@@ -187,9 +189,13 @@ func (d *dupConn) write(p []byte, dest M.Socksaddr) (int, error) {
 	if d.ctx.Err() != nil {
 		return 0, net.ErrClosed
 	}
+	active, ok := d.entry()
+	if !ok {
+		_ = d.Close()
+		return 0, net.ErrClosed
+	}
 	lanes := d.lanes.Load()
 	voiceSized := dup.IsVoiceSized(len(p))
-	active := d.c.Active()
 	d.mu.Lock()
 	d.seq++
 	seq := d.seq
@@ -206,6 +212,18 @@ func (d *dupConn) write(p []byte, dest M.Socksaddr) (int, error) {
 		return 0, errors.New("hikkari dup: no carrier")
 	}
 	return len(p), nil
+}
+
+// entry is the entry the session's whole lane rides: the client's active one,
+// or with entries apart the session's own (v1.09). It is false when the
+// session's own entry went silent and new connections left it: the relay that
+// holds the session is out of reach, and the other entry's may be another.
+func (d *dupConn) entry() (int, bool) {
+	active := d.c.Active()
+	if !d.c.opts.Apart || active == d.at {
+		return active, true
+	}
+	return d.at, !d.c.silent(d.at)
 }
 
 // send queues frame on its carriers. A call's voice goes by every entry and

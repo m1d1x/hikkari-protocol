@@ -36,3 +36,19 @@ jobs:
           export HK_PIPE="$GITHUB_WORKSPACE/rust/target/release/hk-pipe"
           export HK_EXIT="$GITHUB_WORKSPACE/rust/target/release/hk-exit"
           go test -race -count=1 -timeout 90s -run '^TestThePipeCarriesStreamsAfterChangingItsReceiveWindow$' ./pipectl/
+
+  client:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Client and relay
+        run: |
+          go vet ./...
+          test -z "$(gofmt -l client server dup *.go)"
+          go test -count=1 -timeout 10m ./...
+      - name: Entries under the race detector
+        run: go test -race -count=3 -timeout 5m -v -run '^TestACallOfEntriesApartKeepsToOneRelay$' .
